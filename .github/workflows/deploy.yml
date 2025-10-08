@@ -1,0 +1,87 @@
+name: Deploy to Firebase Hosting
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build_and_deploy:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+
+    - name: Install dependencies
+      run: npm ci
+
+    - name: Create environment file
+      run: |
+        echo "VITE_FIREBASE_API_KEY=${{ vars.VITE_FIREBASE_API_KEY }}" >> .env
+        echo "VITE_FIREBASE_AUTH_DOMAIN=${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}" >> .env
+        echo "VITE_FIREBASE_PROJECT_ID=${{ vars.VITE_FIREBASE_PROJECT_ID }}" >> .env
+        echo "VITE_FIREBASE_STORAGE_BUCKET=${{ vars.VITE_FIREBASE_STORAGE_BUCKET }}" >> .env
+        echo "VITE_FIREBASE_MESSAGING_SENDER_ID=${{ vars.VITE_FIREBASE_MESSAGING_SENDER_ID }}" >> .env
+        echo "VITE_FIREBASE_APP_ID=${{ vars.VITE_FIREBASE_APP_ID }}" >> .env
+
+    - name: Build project
+      run: npm run build
+
+    - name: Deploy to Firebase Hosting (Preview)
+      if: github.event_name == 'pull_request'
+      uses: FirebaseExtended/action-hosting-deploy@v0
+      with:
+        repoToken: '${{ secrets.GITHUB_TOKEN }}'
+        firebaseServiceAccount: '${{ secrets.FIREBASE_SERVICE_ACCOUNT_KEY }}'
+        projectId: '${{ vars.FIREBASE_PROJECT_ID }}'
+        expires: 7d
+        
+    - name: Deploy to Firebase Hosting (Production)
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: FirebaseExtended/action-hosting-deploy@v0
+      with:
+        repoToken: '${{ secrets.GITHUB_TOKEN }}'
+        firebaseServiceAccount: '${{ secrets.FIREBASE_SERVICE_ACCOUNT_KEY }}'
+        projectId: '${{ vars.FIREBASE_PROJECT_ID }}'
+        channelId: live
+
+  deploy_firestore_rules:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+
+    - name: Install Firebase CLI
+      run: npm install -g firebase-tools
+
+    - name: Create Firebase service account key file
+      run: |
+        echo '${{ secrets.FIREBASE_SERVICE_ACCOUNT_KEY }}' > /tmp/service-account-key.json
+
+    - name: Deploy Firestore rules and indexes
+      run: |
+        export GOOGLE_APPLICATION_CREDENTIALS=/tmp/service-account-key.json
+        firebase use '${{ vars.FIREBASE_PROJECT_ID }}'
+        firebase deploy --only firestore:rules,firestore:indexes,storage --force
+      env:
+        FIREBASE_TOKEN: '${{ secrets.FIREBASE_TOKEN }}'
+
+    - name: Clean up service account key
+      run: rm -f /tmp/service-account-key.json

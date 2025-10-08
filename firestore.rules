@@ -1,0 +1,163 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return request.auth.uid == userId;
+    }
+    
+    function isValidUser() {
+      return isSignedIn() && 
+             request.auth.token.email_verified == true;
+    }
+
+    // User profiles
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isOwner(userId) && 
+                       isValidUser() &&
+                       request.resource.data.keys().hasAll(['uid', 'username', 'email', 'createdAt']) &&
+                       request.resource.data.uid == userId &&
+                       request.resource.data.username is string &&
+                       request.resource.data.email is string;
+      allow update: if isOwner(userId) && 
+                       isValidUser() &&
+                       request.resource.data.uid == resource.data.uid &&
+                       request.resource.data.username == resource.data.username &&
+                       request.resource.data.email == resource.data.email;
+      allow delete: if false; // Users cannot delete their profiles directly
+    }
+
+    // Servers (Discord-like servers)
+    match /servers/{serverId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && 
+                       request.resource.data.keys().hasAll(['name', 'ownerId', 'createdAt']) &&
+                       request.resource.data.ownerId == request.auth.uid;
+      allow update: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      // Server members
+      match /members/{userId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn();
+        allow update: if isSignedIn() && (
+          isOwner(userId) || // Users can update their own membership
+          get(/databases/$(database)/documents/servers/$(serverId)).data.ownerId == request.auth.uid // Server owner can update any membership
+        );
+        allow delete: if isSignedIn() && (
+          isOwner(userId) || // Users can leave servers
+          get(/databases/$(database)/documents/servers/$(serverId)).data.ownerId == request.auth.uid // Server owner can kick members
+        );
+      }
+
+      // Channels within servers
+      match /channels/{channelId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() && 
+                         get(/databases/$(database)/documents/servers/$(serverId)).data.ownerId == request.auth.uid;
+        allow update: if isSignedIn() && 
+                         get(/databases/$(database)/documents/servers/$(serverId)).data.ownerId == request.auth.uid;
+        allow delete: if isSignedIn() && 
+                         get(/databases/$(database)/documents/servers/$(serverId)).data.ownerId == request.auth.uid;
+
+        // Messages within channels
+        match /messages/{messageId} {
+          allow read: if isSignedIn();
+          allow create: if isSignedIn() && 
+                           request.resource.data.authorId == request.auth.uid &&
+                           request.resource.data.keys().hasAll(['content', 'authorId', 'createdAt']) &&
+                           request.resource.data.content is string &&
+                           request.resource.data.content.size() > 0 &&
+                           request.resource.data.content.size() <= 2000; // Discord-like character limit
+          allow update: if isSignedIn() && resource.data.authorId == request.auth.uid && 
+                           request.resource.data.authorId == resource.data.authorId; // Can only edit own messages
+          allow delete: if isSignedIn() && (
+            resource.data.authorId == request.auth.uid || // Can delete own messages
+            get(/databases/$(database)/documents/servers/$(serverId)).data.ownerId == request.auth.uid // Server owner can delete any message
+          );
+        }
+      }
+    }
+
+    // Direct messages
+    match /directMessages/{conversationId} {
+      allow read, write: if isSignedIn() && 
+        request.auth.uid in resource.data.participants;
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn() && 
+          request.auth.uid in get(/databases/$(database)/documents/directMessages/$(conversationId)).data.participants;
+        allow create: if isSignedIn() && 
+                         request.resource.data.authorId == request.auth.uid &&
+                         request.auth.uid in get(/databases/$(database)/documents/directMessages/$(conversationId)).data.participants;
+        allow update: if isSignedIn() && 
+                         resource.data.authorId == request.auth.uid;
+        allow delete: if isSignedIn() && 
+                         resource.data.authorId == request.auth.uid;
+      }
+    }
+
+    // Posts/Stories (social media features)
+    match /posts/{postId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && 
+                       request.resource.data.authorId == request.auth.uid;
+      allow update: if isSignedIn() && 
+                       resource.data.authorId == request.auth.uid;
+      allow delete: if isSignedIn() && 
+                       resource.data.authorId == request.auth.uid;
+
+      // Post reactions/likes
+      match /reactions/{userId} {
+        allow read: if isSignedIn();
+        allow create, update, delete: if isSignedIn() && 
+                                         isOwner(userId);
+      }
+
+      // Comments
+      match /comments/{commentId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() && 
+                         request.resource.data.authorId == request.auth.uid;
+        allow update: if isSignedIn() && 
+                         resource.data.authorId == request.auth.uid;
+        allow delete: if isSignedIn() && 
+                         resource.data.authorId == request.auth.uid;
+      }
+    }
+
+    // Groups
+    match /groups/{groupId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && 
+                       request.resource.data.createdBy == request.auth.uid;
+      allow update: if isSignedIn() && (
+        resource.data.createdBy == request.auth.uid || // Group creator
+        request.auth.uid in resource.data.admins // Group admins
+      );
+      allow delete: if isSignedIn() && 
+                       resource.data.createdBy == request.auth.uid;
+
+      // Group members
+      match /members/{userId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn();
+        allow update, delete: if isSignedIn() && (
+          isOwner(userId) || // Users can manage their own membership
+          get(/databases/$(database)/documents/groups/$(groupId)).data.createdBy == request.auth.uid || // Group creator
+          request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.admins // Group admins
+        );
+      }
+    }
+
+    // Catch-all: deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
